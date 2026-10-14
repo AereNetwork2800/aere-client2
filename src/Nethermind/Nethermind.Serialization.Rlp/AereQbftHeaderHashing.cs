@@ -60,7 +60,29 @@ namespace Nethermind.Serialization.Rlp
                 if (!ReadItem(extraData, ref pos, out int _, out int _, out bool i4IsList)) return false;
                 if (!i4IsList) return false;
 
-                if (pos != payloadEnd) return false; // exactly 5 items, no trailing
+                // Item 5 (element 6): AERE Ancora V2 Falcon certificate, OPTIONAL.
+                // It is never under keccak: Besu computes the hash from a re-encode of
+                // the decoded extraData and drops it, so we accept it and drop it too.
+                // Refusing it here is what makes this client diverge at the anchor
+                // activation height. What binds the certificate to the hash is the
+                // 32-byte digest D in vanityData (item 0), which is already covered.
+                if (pos != payloadEnd)
+                {
+                    if (!ReadItem(extraData, ref pos, out int _, out int _, out bool i5IsList)) return false;
+                    if (!i5IsList) return false;
+                }
+
+                // Item 6 (element 7): AERE AIP-22 stage 5 (2026-09-23), the proposer's post-quantum seal
+                // [index, signature], OPTIONAL and only after item 5 (written as an empty list when the header
+                // carries no certificate). Outside every hash exactly like item 5, so it is dropped the same way;
+                // refusing it here would give this client another block hash for every header from H_hdr.
+                if (pos != payloadEnd)
+                {
+                    if (!ReadItem(extraData, ref pos, out int _, out int _, out bool i6IsList)) return false;
+                    if (!i6IsList) return false;
+                }
+
+                if (pos != payloadEnd) return false; // at most seven items, no trailing
 
                 // Re-emit: [ raw(item0), raw(item1), raw(item2), 0x80 (round=0), 0xc0 (no seals) ]
                 int newPayloadLen = i0Len + i1Len + i2Len + 1 /*0x80*/ + 1 /*0xc0*/;

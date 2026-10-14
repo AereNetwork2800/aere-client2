@@ -49,11 +49,12 @@ public static class AerePqcGasSchedule
         {
             // AERE FIX 2: a short input (no full outLen word) produces NO output and the
             // reference chain (Besu) charges ZERO data words for it, a flat SHAKE256_BASE
-            // of 60 gas. Measured by sweeping every length 0..31 against live 0x0AE5 with a
-            // probe calibrated on IDENTITY and SHA2-256: all 31 non-empty short lengths
-            // cost 60, none cost 72. Charging ceil(input.Length/32) here (the previous
-            // behaviour) diverges by 12 gas on every such call. Note len(input)==0 is the
-            // only short length where both forms agree, which is why this went unnoticed.
+            // of 60 gas. Measured by sweeping every length 0..31 against live 0x0AE5 with
+            // an in-EVM STATICCALL gas differential calibrated on IDENTITY: all 31
+            // non-empty short lengths cost 60, none cost 72. Charging ceil(input.Length/32)
+            // here (the previous behaviour) diverges by 12 gas on every such call. Note
+            // len(input)==0 is the only short length where both forms agree, which is why
+            // this went unnoticed.
             dataLen = 0;
             outLen = 0;
         }
@@ -63,10 +64,11 @@ public static class AerePqcGasSchedule
             dataLen = input.Length - 32;
         }
 
-        // AERE FIX: Besu prices the input and the output as SEPARATE word counts, not a
-        // combined length. Verified against live Besu at 0x0AE5 with a hand-assembled gas
-        // probe: "abc"/out=1 -> 84, "abc"/out=17 -> 84, "abc"/out=33 -> 96. Those fit
-        // 60 + 12*(ceil(dataLen/32) + ceil(outLen/32)) and do NOT fit the combined form.
+        // AERE FIX 1: Besu prices the input and the output as SEPARATE word counts, not a
+        // combined length (SHAKE256PrecompiledContract.java:70). The two forms differ by
+        // exactly one word whenever dataLen%32 and outLen%32 are both non-zero and sum to
+        // at most 32. Measured on live 0x0AE5: data=1/out=1 -> 84, data=100/out=33 -> 132.
+        // Those fit 60 + 12*(ceil(dataLen/32) + ceil(outLen/32)) and NOT the combined form.
         long words = (dataLen + 31) / 32 + (outLen + 31) / 32; // ceil each, separately
         return ShakeWordGas * words;
     }

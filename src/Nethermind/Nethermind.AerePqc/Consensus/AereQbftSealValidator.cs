@@ -53,7 +53,9 @@ public sealed class AereQbftSealValidator : ISealValidator
             QbftValidationResult r = QbftHeaderValidator.Validate(
                 qh,
                 expectedBlockHash: null,       // hash equality is enforced by HeaderValidator.ValidateHash
-                parentProposer: parentProposer);
+                parentProposer: parentProposer,
+                // AERE D-403: the list is judged against the set after the parent (Besu's BftValidatorsValidationRule)
+                parent: parent is null ? null : NethermindHeaderAdapter.ToQbft(parent));
 
             if (!r.IsValid && _logger.IsWarn)
                 _logger.Warn($"AERE-QBFT seal invalid for block {header.Number}: {r.RejectReason} " +

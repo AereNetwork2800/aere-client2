@@ -41,7 +41,24 @@ public static class AereFloorLapse
     /// <summary>Last block of the lapse, inclusive.</summary>
     public const long LastBlock = 13_087_959;
 
-    /// <summary>True only for blocks inside the historical lapse.</summary>
+    /// <summary>
+    /// First block of the SECOND lapse, inclusive. On 2026-08-12 an operational rollback on one
+    /// validator briefly restored a container whose properties predated the floor fork, and that
+    /// validator's next thirteen proposals, every ninth block from 13,596,033 to 13,596,141, carry
+    /// 875,000,000 wei, one EIP-1559 decay step below the 1 Gwei floor. Measured exhaustively on
+    /// 2026-08-14: exactly thirteen violations in that range and none in the 300 blocks after it.
+    /// The producing client accepted them because its QBFT ruleset does not validate baseFee at
+    /// all; this client stopped at 13,596,032, which is precisely the job its stricter floor
+    /// validation exists to do. The blocks are final, so a follower must carry a dated exception
+    /// for them, bounded in code for the same reason as the first lapse.
+    /// </summary>
+    public const long SecondLapseFirstBlock = 13_596_033;
+
+    /// <summary>Last block of the second lapse, inclusive.</summary>
+    public const long SecondLapseLastBlock = 13_596_141;
+
+    /// <summary>True only for blocks inside one of the historical lapses.</summary>
     public static bool Covers(long blockNumber) =>
-        blockNumber >= FirstBlock && blockNumber <= LastBlock;
+        (blockNumber >= FirstBlock && blockNumber <= LastBlock)
+        || (blockNumber >= SecondLapseFirstBlock && blockNumber <= SecondLapseLastBlock);
 }

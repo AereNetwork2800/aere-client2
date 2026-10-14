@@ -38,10 +38,18 @@ public sealed class QbftValidationResult
 
     /// <summary>Overall verdict: seals + proposer are consensus-valid.</summary>
     public bool IsValid =>
-        ProposerInValidatorSet
-        && QuorumMet
-        && AllSealsDistinctValidators
+        ListOk
+        && ProposerInValidatorSet
+        && SealsOk
         && (!RoundRobinChecked || RoundRobinProposerOk);
+
+    /// <summary>AERE D-403: the validator list is the set after the parent (checked only when the parent is given; true
+    /// otherwise). The SAME value the reject reason is built from, like <see cref="SealsOk"/>.</summary>
+    public bool ListOk { get; init; } = true;
+
+    /// <summary>The seal rule in force at the header's height held: below H_hdr a quorum of distinct in-set committed seals,
+    /// from H_hdr (AIP-22 stage 5) the proposer's post-quantum seal. The SAME value the reject reason is built from.</summary>
+    public bool SealsOk { get; init; }
 }
 
 public static class QbftHeaderValidator
@@ -76,9 +84,12 @@ public static class QbftHeaderValidator
     public static QbftValidationResult Validate(
         QbftBlockHeader header,
         byte[]? expectedBlockHash = null,
-        byte[]? parentProposer = null)
+        byte[]? parentProposer = null,
+        QbftBlockHeader? parent = null)
     {
         QbftExtraData extra = QbftExtraData.Decode(header.ExtraData);
+        // AERE D-403: with the parent known, the list is judged against the set after the parent BEFORE anything is computed on it
+        string? listReject = parent is null ? null : ValidatorListRefusal(header, extra, parent);
         var validators = extra.Validators.ToList();
         int n = validators.Count;
         int quorum = Quorum(n);
@@ -96,7 +107,9 @@ public static class QbftHeaderValidator
         bool allDistinctInSet = extra.CommittedSeals.Count > 0;
         foreach (byte[] seal in extra.CommittedSeals)
         {
-            byte[]? signer = Secp256k1Recover.RecoverAddress(commitDigest, seal);
+            byte[]? signerRecovered = Secp256k1Recover.RecoverAddress(commitDigest, seal);
+            // AIP-22 stage 3: from H_id a committed seal is authored by the id of its signer's v3 row
+            byte[]? signer = signerRecovered is null ? null : Nethermind.AerePqc.Consensus.Anchor.AerePqIdentity.Author(signerRecovered, header.Number);
             if (signer == null) { allDistinctInSet = false; recovered.Add(Array.Empty<byte>()); continue; }
             recovered.Add(signer);
             if (!ContainsAddr(validators, signer) || ContainsAddr(seen, signer))
@@ -150,12 +163,37 @@ public static class QbftHeaderValidator
                 : (int)(((IndexOfNextProposer(sorted, parentProposer) + extra.Round) % n + n) % n); // missing proposer (genesis 0x0 / removed)
             expectedProposer = sorted[expectedIdx];
             rrOk = ByteEq(header.Beneficiary, expectedProposer);
+            // D-331 (2026-09-03, testnet 28001 block 168034): a block PREPARED at an earlier round is RE-PROPOSED
+            // unchanged at a later round (Besu re-proposes the locked value; only the round in extraData changes),
+            // so its coinbase is the proposer of the round it was BUILT in, not of the round it was committed in.
+            // QBFT accepts exactly that. Measured: a block built by the round-0 proposer, committed at round 1,
+            // was refused here as "proposer does not match round-robin expectation", the node dropped every peer
+            // that served it and stayed behind. The coinbase must match the expected proposer of SOME round
+            // r' <= round; a proposer of a LATER round (or a non-proposer) is still refused.
+            // the rotation is periodic in n, so rounds 0..min(round, n) - 1 already cover the set; the bound keeps a crafted
+            // round of 2^31 from costing 2^31 iterations (adversarial review of D-406, 2026-09-25); the verdict is unchanged
+            for (long rr = 0; !rrOk && rr < Math.Min(extra.Round, (long)n); rr++)
+            {
+                int idx = parentIdx >= 0
+                    ? (int)(((parentIdx + 1 + rr) % n + n) % n)
+                    : (int)(((IndexOfNextProposer(sorted, parentProposer) + rr) % n + n) % n);
+                if (ByteEq(header.Beneficiary, sorted[idx])) rrOk = true;
+            }
         }
 
+        // AIP-22 stage 5: from H_hdr the committed-seal element MUST be empty and the proposer's post-quantum seal decides;
+        // below it the committed seals decide, unchanged. Round-robin and hash are checked the same either way.
+        string? sealReject = Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Active(header.Number)
+            // AERE D-406: the proposer of the round in element 3 (the round-robin above, null without the parent's proposer) may
+            // seal a block it re-proposed; the beneficiary stays the builder's
+            ? Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Refusal(header.Number, header.Beneficiary, extra, commitDigest, expectedProposer,
+                parentUnknown: parentProposer is null)
+            : !allDistinctInSet ? "a committed seal did not recover to a distinct in-set validator"
+            : !quorumMet ? $"committed seals below quorum ({seen.Count}/{quorum})" : null;
         string? reject = null;
-        if (!proposerInSet) reject = "proposer (coinbase) not in validator set";
-        else if (!allDistinctInSet) reject = "a committed seal did not recover to a distinct in-set validator";
-        else if (!quorumMet) reject = $"committed seals below quorum ({seen.Count}/{quorum})";
+        if (listReject is not null) reject = listReject;
+        else if (!proposerInSet) reject = "proposer (coinbase) not in validator set";
+        else if (sealReject is not null) reject = sealReject;
         else if (rrChecked && !rrOk) reject = "proposer does not match round-robin expectation";
         else if (!hashOk) reject = "computed block hash does not match expected";
 
@@ -172,9 +210,52 @@ public static class QbftHeaderValidator
             CommittedSealCount = extra.CommittedSeals.Count,
             QuorumMet = quorumMet,
             AllSealsDistinctValidators = allDistinctInSet,
+            SealsOk = sealReject is null,
+            ListOk = listReject is null,
             RecoveredSigners = recovered,
             RejectReason = reject,
         };
+    }
+
+    /// <summary>
+    /// AERE D-403, the rule Besu applies as BftValidatorsValidationRule: the validator list of a header is the set AFTER its parent,
+    /// never a set the header declares for itself. Measured 2026-09-24 (conformance vector 28001-h-id-3080010-self-declared-set):
+    /// without this, a header naming ONE invented validator, with that validator's valid committed seal, was admitted on the import
+    /// path, while Besu refused it; nothing but the next anchor stopped the tail. The list must be (1) strictly ascending, as Besu
+    /// stores it, and (2) the parent's list through <see cref="Nethermind.AerePqc.Consensus.Anchor.AerePqIdentity.SetFor"/> (the
+    /// same list, or its sorted ids at exactly H_id). A vote changes Besu's tally only through the block that carries it, so the set
+    /// after a parent WITHOUT a vote is exactly the parent's list; after a parent WITH a vote the voted validator may have been added
+    /// or dropped (whether the tally reached its threshold is not visible from two headers), so there the list may differ from the
+    /// parent's by exactly ONE member. A header that forks off a real parent therefore still lists the real validators (plus or
+    /// minus one) and needs a quorum of THEIR seals. Null = the list holds.
+    /// </summary>
+    public static string? ValidatorListRefusal(QbftBlockHeader header, QbftExtraData extra, QbftBlockHeader parent)
+    {
+        IReadOnlyList<byte[]> list = extra.Validators;
+        for (int i = 1; i < list.Count; i++)
+            if (CompareAddr(list[i - 1], list[i]) >= 0)
+                return "validators are not sorted in ascending order (the list is the set after the parent, sorted)";
+        QbftExtraData pe;
+        try { pe = QbftExtraData.Decode(parent.ExtraData); }
+        catch (Exception e) { return "the parent's extraData does not decode, so the set after it is unknown: " + e.Message; }
+        List<byte[]> expected = new(Nethermind.AerePqc.Consensus.Anchor.AerePqIdentity.SetFor(header.Number, pe.Validators));
+        expected.Sort(CompareAddr);
+        if (SameList(list, expected)) return null;
+        if (pe.VoteRecipient is not null)
+        {
+            int onlyHere = list.Count(a => IndexOfAddr(expected, a) < 0);
+            int onlyThere = expected.Count(a => !list.Any(b => ByteEq(a, b)));
+            if (onlyHere + onlyThere == 1) return null;
+        }
+        return $"incorrect validators: the list is not the set after the parent (block {parent.Number}"
+               + (pe.VoteRecipient is null ? ", which carries no vote" : ", whose vote changes at most one member") + ")";
+    }
+
+    private static bool SameList(IReadOnlyList<byte[]> a, List<byte[]> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++) if (!ByteEq(a[i], b[i])) return false;
+        return true;
     }
 
     private static bool ByteEq(byte[] a, byte[] b)

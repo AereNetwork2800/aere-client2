@@ -18,8 +18,10 @@ nine produce. Nine of the ten seats still run the first client, so the second ad
 check, not yet fault tolerance.
 
 **What this repository holds, and what it does not yet hold.** The files here are the validation
-side as published in August 2026: the precompiles, the QBFT header decoding and hashing, header and
-seal validation, and the base-fee floor. The block-producing consensus engine and the post-quantum
+side, first published in August 2026 and brought to the production tree on 2026-10-14 (the same
+bytes the tenth validator runs for these files: the strict extraData decoder, header hashing and
+validation, the second window of the base-fee floor): the precompiles, the QBFT header decoding and
+hashing, header and seal validation, and the base-fee floor. The block-producing consensus engine and the post-quantum
 message layers that run on the tenth validator today (AIP-20, AIP-21 and the active stages of
 AIP-22) are not in this repository yet. Until they are, this repository is not the complete source
 of what runs on mainnet.
