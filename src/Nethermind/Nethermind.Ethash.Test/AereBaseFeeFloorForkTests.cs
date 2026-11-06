@@ -246,41 +246,41 @@ public class AereBaseFeeFloorForkTests
     }
 
     // ---------------------------------------------------------------------------------------
-    // EXCEPTIA ISTORICA: blocurile 12.978.617 - 13.087.959 de pe lantul 2800 nu respecta pragul.
+    // THE HISTORICAL EXCEPTION: blocks 12,978,617 - 13,087,959 of chain 2800 do not respect the floor.
     //
-    // Producatorii au pierdut proprietatile `aere.basefee.floor` pentru ~16 ore pe 2026-08-09.
+    // The producers lost the `aere.basefee.floor` properties for ~16 hours on 2026-08-09.
     //
-    // UNDE STA EXCEPTIA, si prima incercare a pus-o gresit. NU in calculator. In interval taxa nu e o
-    // functie de parinte: unii producatori aveau pragul si altii nu, deci valoarea depinde de CARE
-    // validator a castigat runda. Blocul 12.978.617 e 875.000.000 (producator fara prag, o treapta de
-    // decadere) iar copilul lui 12.978.618 e inapoi la 1.000.000.000 (producator cu prag). Niciun
-    // calcul determinist nu reproduce alternanta. Prima forma a peticului sarea pragul in calculator
-    // si a mutat eroarea de la 12.978.617 la 12.978.618, adica a schimbat simptomul, nu cauza.
+    // WHERE THE EXCEPTION LIVES, and the first attempt put it in the wrong place. NOT in the calculator. In the
+    // interval the fee is not a function of the parent: some producers had the floor and others did not, so the
+    // value depends on WHICH validator won the round. Block 12,978,617 is 875,000,000 (a producer without the floor, one
+    // step of decay) and its child 12,978,618 is back at 1,000,000,000 (a producer with the floor). No deterministic
+    // calculation reproduces the alternation. The first form of the patch skipped the floor in the calculator
+    // and moved the error from 12,978,617 to 12,978,618, that is, it changed the symptom, not the cause.
     //
-    // Calculatorul ramane REGULA CURATA. Exceptia sta la VALIDARE, in HeaderValidator, care in acest
-    // interval accepta taxa din antet asa cum e. Vezi Nethermind.Core.AereFloorLapse.
+    // The calculator stays the CLEAN RULE. The exception lives in VALIDATION, in HeaderValidator, which in this
+    // interval accepts the fee in the header as it is. See Nethermind.Core.AereFloorLapse.
     // ---------------------------------------------------------------------------------------
 
-    /// <summary>Limitele sunt exacte, inclusive, si se citesc din cod, nu dintr-un comentariu.</summary>
+    /// <summary>The bounds are exact, inclusive, and read from the code, not from a comment.</summary>
     [Test]
     public void The_lapse_bounds_are_exactly_the_measured_ones()
     {
         Assert.That(AereFloorLapse.ChainId, Is.EqualTo(2800UL));
         Assert.That(AereFloorLapse.FirstBlock, Is.EqualTo(12_978_617L));
         Assert.That(AereFloorLapse.LastBlock, Is.EqualTo(13_087_959L));
-        Assert.That(AereFloorLapse.Covers(12_978_616L), Is.False, "blocul dinaintea intervalului");
-        Assert.That(AereFloorLapse.Covers(12_978_617L), Is.True, "primul bloc al intervalului");
-        Assert.That(AereFloorLapse.Covers(13_087_959L), Is.True, "ultimul bloc, inclusiv");
-        Assert.That(AereFloorLapse.Covers(13_087_960L), Is.False, "blocul de dupa interval");
+        Assert.That(AereFloorLapse.Covers(12_978_616L), Is.False, "the block before the interval");
+        Assert.That(AereFloorLapse.Covers(12_978_617L), Is.True, "the first block of the interval");
+        Assert.That(AereFloorLapse.Covers(13_087_959L), Is.True, "the last block, inclusive");
+        Assert.That(AereFloorLapse.Covers(13_087_960L), Is.False, "the block after the interval");
     }
 
     /// <summary>
-    /// CALCULATORUL RAMANE PUR: aplica pragul si INAUNTRUL intervalului. Daca aceasta proba cade,
-    /// inseamna ca cineva a mutat exceptia inapoi in calculator, unde nu poate functiona.
+    /// THE CALCULATOR STAYS PURE: it applies the floor INSIDE the interval too. If this test fails,
+    /// someone has moved the exception back into the calculator, where it cannot work.
     /// </summary>
-    [TestCase(12_978_617L, TestName = "primul bloc al intervalului")]
-    [TestCase(13_000_000L, TestName = "mijlocul intervalului")]
-    [TestCase(13_087_959L, TestName = "ultimul bloc al intervalului")]
+    [TestCase(12_978_617L, TestName = "the first block of the interval")]
+    [TestCase(13_000_000L, TestName = "the middle of the interval")]
+    [TestCase(13_087_959L, TestName = "the last block of the interval")]
     public void The_calculator_still_applies_the_floor_inside_the_lapse(long child)
     {
         ChainSpecBasedSpecProvider provider = new(LoadLiveChainSpec());
@@ -297,6 +297,6 @@ public class AereBaseFeeFloorForkTests
 
         Assert.That(AereFloorLapse.Covers(child), Is.True);
         Assert.That(calc.Calculate(parent, spec), Is.EqualTo(FloorValue),
-            "calculatorul nu are voie sa stie de interval: acolo taxa nu e o functie de parinte");
+            "the calculator must not know about the interval: there the fee is not a function of the parent");
     }
 }

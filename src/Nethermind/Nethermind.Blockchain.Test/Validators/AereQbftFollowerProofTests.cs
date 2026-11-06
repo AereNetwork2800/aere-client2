@@ -211,13 +211,13 @@ public class AereQbftFollowerProofTests
         foreach (ulong c in new ulong[] { 1000000000UL, 7, 6, 8, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1 })
             candidates.Add(c);
 
-        foreach (UInt256 cand in candidates)
+        foreach (UInt256 candidate in candidates)
         {
-            BlockHeader h = BuildHeader(v, cand);
+            BlockHeader h = BuildHeader(v, candidate);
             if (h.CalculateHash() == reported)
             {
                 h.Hash = reported;
-                return (h, cand);
+                return (h, candidate);
             }
         }
 

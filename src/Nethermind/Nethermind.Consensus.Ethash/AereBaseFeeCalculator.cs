@@ -69,9 +69,9 @@ public sealed class AereBaseFeeCalculator(long forkBlock, UInt256 floorValue, IB
     /// <summary>The unmodified EIP-1559 calculation the floor is layered on top of.</summary>
     public IBaseFeeCalculator Inner { get; } = inner;
 
-    // Exceptia istorica NU sta aici. Vezi Nethermind.Core.AereFloorLapse si HeaderValidator:
-    // in intervalul acela taxa nu e o functie de parinte, deci niciun calcul nu o reproduce.
-    // Calculatorul ramane regula CURATA; validarea e cea care accepta antetul asa cum e.
+    // The historical exception does NOT live here. See Nethermind.Core.AereFloorLapse and HeaderValidator:
+    // in that interval the fee is not a function of the parent, so no calculation reproduces it.
+    // The calculator stays the CLEAN rule; validation is what accepts the header as it is.
 
     public UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559)
     {
