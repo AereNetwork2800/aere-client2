@@ -97,21 +97,39 @@ public sealed class RlpList : RlpItem
 
 public static class Rlp
 {
+    /// <summary>AERE D-626 (2026-11-12): the deepest list nesting the decoder accepts (the top-level list counts as one). Measured on the
+    /// repository's fixtures the same day: the deepest of 9,667 real RLP lists (headers, certificates, the messages Besu emits) is SIX
+    /// deep (a Besu round-1 proposal carrying its round-change certificate), and by the schemas the deepest structure either client
+    /// decodes (a proposal whose block carries an EIP-7928 access list) is about ten; sixty-four leaves that margin six-fold and bounds
+    /// the recursion below at 64 levels of two frames each.</summary>
+    public const int MaxDepth = 64;
+
     /// <summary>Decode a single top-level RLP item from <paramref name="data"/>.
     /// AERE D-563 (2026-10-30): CANONICAL RLP only, as the first client's RLP layer reads it: a single byte below 0x80 is its own encoding
     /// (never 0x81 0x0n), a length below 56 is written in the short form, and a long-form length has no leading zero byte. Each other form
     /// is refused with a named reason (AERE-D563-RLP). Until this date the decoder accepted every non-minimal prefix, so one value had many
-    /// encodings: a third party could vary the bytes of an honest message with no key, and the variant was relayed, held and re-emitted.</summary>
+    /// encodings: a third party could vary the bytes of an honest message with no key, and the variant was relayed, held and re-emitted.
+    /// AERE D-626 (2026-11-12): the decoder is recursive (DecodeItem -> DecodeListPayload -> DecodeItem) and decodes the WHOLE tree before
+    /// any caller looks at its shape, and until this date it had no bound on the depth. A peer could send a header whose extraData (which
+    /// the node's hashing helper and ValidateExtraData skip by length, never looking inside) or a consensus message held lists nested a few
+    /// hundred thousand deep, about four bytes a level; the recursion then overflows the stack of the thread decoding it, and .NET cannot
+    /// catch a StackOverflowException: the process dies (the seal-only check of the forward sync, QbftHeaderValidator.Validate, the
+    /// istanbul decoders of BesuQbftWire). The first client reads these structures with fixed schemas (BytesValueRLPInput: enterList,
+    /// readBytes, readList; e.g. QbftExtraDataCodec.decodeRaw), so no structure it admits is deeper than its schema.
+    /// A list deeper than MaxDepth is now refused BEFORE the decoder descends into it, with a named reason (AERE-D626-RLP); every input
+    /// of depth up to MaxDepth decodes exactly as before. The re-encoding (RlpList.WriteTo, recursive too, and copying each payload once
+    /// per level) is bounded by the same depth, since every tree it walks was decoded here or built by this module.</summary>
     public static RlpItem Decode(byte[] data)
     {
         int pos = 0;
-        RlpItem item = DecodeItem(data, ref pos);
+        RlpItem item = DecodeItem(data, ref pos, 0);
         if (pos != data.Length)
             throw new FormatException($"trailing RLP bytes: consumed {pos} of {data.Length}");
         return item;
     }
 
-    private static RlpItem DecodeItem(byte[] d, ref int pos)
+    // depth = the number of lists already open around the item at pos
+    private static RlpItem DecodeItem(byte[] d, ref int pos, int depth)
     {
         if (pos >= d.Length) throw new FormatException("RLP underrun");
         int prefix = d[pos];
@@ -138,18 +156,21 @@ public static class Rlp
             int len = ReadLongFormLength(d, ref pos, lenOfLen, "string");
             return new RlpBytes(Slice(d, ref pos, len));
         }
+        // AERE D-626 (2026-11-12): a list here would be list number depth + 1 counted from the top; past MaxDepth it is refused before
+        // anything is descended into, so the recursion never exceeds MaxDepth levels whatever the input
+        if (depth >= MaxDepth) throw new FormatException($"AERE-D626-RLP: an RLP list nested deeper than {MaxDepth} levels (its header at byte {pos}); refused before descending into it: an unbounded depth would overflow the stack of the decoding thread, which .NET cannot catch");
         if (prefix < 0xf8)
         {
             int len = prefix - 0xc0;
             pos += 1;
-            return DecodeListPayload(d, ref pos, len);
+            return DecodeListPayload(d, ref pos, len, depth + 1);
         }
         else
         {
             int lenOfLen = prefix - 0xf7;
             pos += 1;
             int len = ReadLongFormLength(d, ref pos, lenOfLen, "list");
-            return DecodeListPayload(d, ref pos, len);
+            return DecodeListPayload(d, ref pos, len, depth + 1);
         }
     }
 
@@ -164,12 +185,13 @@ public static class Rlp
         return (int)len;
     }
 
-    private static RlpList DecodeListPayload(byte[] d, ref int pos, int len)
+    // depth = the number of open lists, this one included
+    private static RlpList DecodeListPayload(byte[] d, ref int pos, int len, int depth)
     {
         int end = pos + len;
         if (end > d.Length) throw new FormatException("RLP list overrun");
         var list = new RlpList();
-        while (pos < end) list.Add(DecodeItem(d, ref pos));
+        while (pos < end) list.Add(DecodeItem(d, ref pos, depth));
         if (pos != end) throw new FormatException("RLP list mis-sized");
         return list;
     }

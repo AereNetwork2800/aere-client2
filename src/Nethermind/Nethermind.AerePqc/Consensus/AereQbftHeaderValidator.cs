@@ -79,6 +79,9 @@ public sealed class AereQbftHeaderValidator : HeaderValidator
         if (roundCfg.Round01Refusal(_anchorRule.Config) is { } round01) throw new AereCommitRoundException(round01);
         if (roundCfg.Round02Refusal(ConfiguredFinalityBlock()) is { } round02) throw new AereCommitRoundException(round02);
         if (roundCfg.Round03Refusal(genesisChainId) is { } round03) throw new AereCommitRoundException(round03);
+        // AERE E08 (2026-11-08, AERE-PQC-E-06): H_e on a binary that lacks a package of stage E it depends on refuses to START, judged on the
+        // GENESIS chain id (the rehearsal dispensation is honoured on 28099 only, with an ERROR line at every start)
+        AerePqEcdsaFree.GuardBinaryAtStartup(genesisChainId, s => { if (_log.IsError) _log.Error(s); });
         if (_log.IsInfo) _log.Info(roundCfg.StartupLine());
         if (roundCfg.BrakeLine() is { } brake && _log.IsWarn) _log.Warn(brake);   // pas 11: the brake, H_r ignored, the guards inert
         if (roundCfg.Round02ConfirmationLine(ConfiguredFinalityBlock()) is { } confirmed && _log.IsWarn) _log.Warn(confirmed);

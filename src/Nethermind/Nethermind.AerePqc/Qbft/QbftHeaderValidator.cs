@@ -7,7 +7,10 @@
 //   1. recompute the canonical block hash (seal-stripped, round=0 extraData);
 //   2. recover each committed seal's signer, require they are DISTINCT validators
 //      in the header's validator set, and that the count meets QBFT quorum
-//      ceil(2N/3);
+//      ceil(2N/3); since AERE D-625 (2026-11-12) only behind one gate computed
+//      before any key is recovered (number linked to the parent, list = set after
+//      the parent, below H_hdr, Quorum(n) <= seal count <= n), stopping at the
+//      first seal that is not a distinct in-set validator;
 //   3. check the proposer (coinbase) is a validator and matches the round-robin
 //      expected proposer for this height+round.
 //
@@ -100,24 +103,58 @@ public static class QbftHeaderValidator
         // Proposer (coinbase) membership.
         bool proposerInSet = ContainsAddr(validators, header.Beneficiary);
 
-        // Committed-seal recovery.
+        // Committed-seal recovery, behind ONE gate computed before any key is recovered.
+        //
+        // AERE D-625 (2026-11-12), the analog of upstream Besu's GHSA-3f7p-mvj9-cw3r (f9e6ca348, ported to our Besu as d620-bscap):
+        // QbftExtraData.Decode bounds neither the list nor the committed seals (it checks each seal's FORM only), and until this change
+        // every seal was recovered whatever else was wrong with the header. The first form of the fix (239512070) bounded the seal count
+        // by n, the length of the list DECLARED IN THE HEADER; the independent review of 2026-11-12 found that this bounds nothing: an
+        // attacker lists k invented validators and adds k valid seals of their keys (20 bytes more per seal), and the node recovers k keys
+        // (plus quadratic list scans). Besu bounds the RAW seal count by getValidatorsAfterBlock(parent), a set the NODE derives, before
+        // any recovery. Here the bound is reached by four conditions, none of them read from the header alone:
+        //   * numberReject: with the parent, the header's number must be the parent's plus one (Besu's AncestryValidationRule, the first
+        //     rule of its FULL validation). HeaderValidator calls the seal check BEFORE ValidateBlockNumber, and the stage and the set are
+        //     read from the DECLARED number, so without this pin a child of a parent above H_hdr whose list was inflated (one validator's
+        //     Falcon key and the one-member vote tolerance of ValidatorListRefusal suffice there; Besu has no such tolerance) could declare
+        //     a number below H_hdr and have its seals recovered against that inflated list.
+        //   * listReject (D-403): a list that is not the set after the parent is refused; its seals are not judged (they decide nothing).
+        //     Measured by the review: the D-403 refusal did NOT stop the seal loop, so the k invented members were recovered anyway.
+        //   * headerSealStage: from H_hdr (AIP-22 stage 5) the element MUST be empty and AerePqHeaderSeal.Refusal decides without reading
+        //     a single seal; Besu refuses there on the count, with no recovery (PqHeaderSealRule). Computed ONCE, also used below.
+        //   * countReject: below H_hdr, the two bscap bounds on the RAW count, Quorum(n) <= count <= n, refused on an integer comparison.
+        // With the parent the list passed D-403, so n is at most the set after the parent plus one (11 on chain 2800). Without the parent
+        // (the seal-only path) n is still the declared list: AereQbftSealValidator.ValidateSeal defers a header with more than
+        // SealOnlyMaxRecoveries seals to the import (which judges with the parent) instead of calling this. The loop stops at the first
+        // seal that is not a distinct in-set validator: that seal already decides the verdict. No admitted header changes verdict: an
+        // admitted header is consecutive, its list is the set after the parent, and it carries Quorum(n)..n seals of distinct members;
+        // only RecoveredSigners and the reason text of a header that is refused anyway change.
+        string? numberReject = parent is null || header.Number == parent.Number + 1 ? null
+            : $"block {header.Number} is not one more than its parent {parent.Number}; its committed seals are not judged [AERE-D625]";
+        bool headerSealStage = Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Active(header.Number);
+        int sealCount = extra.CommittedSeals.Count;
+        string? countReject = headerSealStage ? null
+            : sealCount > n ? $"more committed seals ({sealCount}) than validators ({n}), refused before any recovery [AERE-D625]"
+            : sealCount < quorum ? $"committed seals below quorum ({sealCount}/{quorum}), refused before any recovery [AERE-D625]"
+            : null;
+        bool recoverSeals = numberReject is null && listReject is null && !headerSealStage && countReject is null;
         byte[] commitDigest = ComputeCommitSealHash(header);
         var recovered = new List<byte[]>();
         var seen = new List<byte[]>();
-        bool allDistinctInSet = extra.CommittedSeals.Count > 0;
-        foreach (byte[] seal in extra.CommittedSeals)
+        bool allDistinctInSet = recoverSeals && sealCount > 0;
+        // the gate keeps n * sealCount small (at most 11 * 11 on import, 24 * 16 on the seal-only path), so the linear scans stay cheap
+        // and need no hash set (a hash set would allocate in proportion to the attacker's list)
+        foreach (byte[] seal in recoverSeals ? extra.CommittedSeals : Array.Empty<byte[]>())
         {
             byte[]? signerRecovered = Secp256k1Recover.RecoverAddress(commitDigest, seal);
             // AIP-22 stage 3: from H_id a committed seal is authored by the id of its signer's v3 row
             byte[]? signer = signerRecovered is null ? null : Nethermind.AerePqc.Consensus.Anchor.AerePqIdentity.Author(signerRecovered, header.Number);
-            if (signer == null) { allDistinctInSet = false; recovered.Add(Array.Empty<byte>()); continue; }
-            recovered.Add(signer);
-            if (!ContainsAddr(validators, signer) || ContainsAddr(seen, signer))
-                allDistinctInSet = false;
+            recovered.Add(signer ?? Array.Empty<byte>());
+            // AERE D-625: the first seal that is not a distinct in-set validator decides the verdict, so the recovery stops there
+            if (signer is null || !ContainsAddr(validators, signer) || ContainsAddr(seen, signer)) { allDistinctInSet = false; break; }
             seen.Add(signer);
         }
-        bool quorumMet = seen.Count(sig => ContainsAddr(validators, sig)) >= quorum
-                         && allDistinctInSet;
+        // every seen signer is a distinct member when allDistinctInSet holds, so the count is the quorum count of the old form
+        bool quorumMet = allDistinctInSet && seen.Count >= quorum;
 
         // Round-robin proposer expectation.
         //
@@ -158,9 +195,13 @@ public static class QbftHeaderValidator
 
             rrChecked = true;
             int parentIdx = IndexOfAddr(sorted, parentProposer);
+            // AERE D-625 (2026-11-12): the missing-proposer seed does not depend on the round, so it is computed ONCE. Inside the D-331
+            // loop below it cost O(n) per step, and on import a declared list without the parent's proposer (refused by D-403, but the
+            // rotation is still computed for the diagnostic fields) made it O(n * min(round, n)), quadratic in the attacker's list.
+            int nextAbove = IndexOfNextProposer(sorted, parentProposer);
             int expectedIdx = parentIdx >= 0
                 ? (int)(((parentIdx + 1 + extra.Round) % n + n) % n)          // existing proposer
-                : (int)(((IndexOfNextProposer(sorted, parentProposer) + extra.Round) % n + n) % n); // missing proposer (genesis 0x0 / removed)
+                : (int)(((nextAbove + extra.Round) % n + n) % n); // missing proposer (genesis 0x0 / removed)
             expectedProposer = sorted[expectedIdx];
             rrOk = ByteEq(header.Beneficiary, expectedProposer);
             // D-331 (2026-09-03, testnet 28001 block 168034): a block PREPARED at an earlier round is RE-PROPOSED
@@ -176,22 +217,27 @@ public static class QbftHeaderValidator
             {
                 int idx = parentIdx >= 0
                     ? (int)(((parentIdx + 1 + rr) % n + n) % n)
-                    : (int)(((IndexOfNextProposer(sorted, parentProposer) + rr) % n + n) % n);
+                    : (int)(((nextAbove + rr) % n + n) % n);
                 if (ByteEq(header.Beneficiary, sorted[idx])) rrOk = true;
             }
         }
 
         // AIP-22 stage 5: from H_hdr the committed-seal element MUST be empty and the proposer's post-quantum seal decides;
         // below it the committed seals decide, unchanged. Round-robin and hash are checked the same either way.
-        string? sealReject = Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Active(header.Number)
+        // AERE D-625: a number not linked to the parent decides first (as Besu's AncestryValidationRule, first in its FULL rule list);
+        // below H_hdr a count outside Quorum(n)..n and a list refused by D-403 give a reason without any seal judged.
+        string? sealReject = numberReject is not null ? numberReject
+            : headerSealStage
             // AERE D-406: the proposer of the round in element 3 (the round-robin above, null without the parent's proposer) may
             // seal a block it re-proposed; the beneficiary stays the builder's
             ? Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Refusal(header.Number, header.Beneficiary, extra, commitDigest, expectedProposer,
                 parentUnknown: parentProposer is null)
+            : countReject ?? (listReject is not null ? "committed seals not judged: the validator list is not the set after the parent [AERE-D625]"
             : !allDistinctInSet ? "a committed seal did not recover to a distinct in-set validator"
-            : !quorumMet ? $"committed seals below quorum ({seen.Count}/{quorum})" : null;
+            : !quorumMet ? $"committed seals below quorum ({seen.Count}/{quorum})" : null);
         string? reject = null;
-        if (listReject is not null) reject = listReject;
+        if (numberReject is not null) reject = numberReject;
+        else if (listReject is not null) reject = listReject;
         else if (!proposerInSet) reject = "proposer (coinbase) not in validator set";
         else if (sealReject is not null) reject = sealReject;
         else if (rrChecked && !rrOk) reject = "proposer does not match round-robin expectation";
@@ -241,7 +287,9 @@ public static class QbftHeaderValidator
         List<byte[]> expected = new(Nethermind.AerePqc.Consensus.Anchor.AerePqIdentity.SetFor(header.Number, pe.Validators));
         expected.Sort(CompareAddr);
         if (SameList(list, expected)) return null;
-        if (pe.VoteRecipient is not null)
+        // AERE D-625 (2026-11-12): lists whose lengths differ by more than one differ by more than one member, so the counts below
+        // (linear in the declared list, the expected set being small) are skipped for them; same text, same verdict
+        if (pe.VoteRecipient is not null && Math.Abs(list.Count - expected.Count) <= 1)
         {
             int onlyHere = list.Count(a => IndexOfAddr(expected, a) < 0);
             int onlyThere = expected.Count(a => !list.Any(b => ByteEq(a, b)));

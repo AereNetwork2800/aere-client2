@@ -18,6 +18,7 @@
 // nothing here is post-quantum consensus.
 
 using System;
+using System.Threading;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Logging;
@@ -28,6 +29,17 @@ namespace Nethermind.AerePqc.Consensus;
 
 public sealed class AereQbftSealValidator : ISealValidator
 {
+    /// <summary>
+    /// AERE D-625 (2026-11-12): the most committed seals the seal-only path (<see cref="ValidateSeal"/>) recovers for one header.
+    /// Above it, a header whose seal count is still within Quorum(n)..n of its declared list is DEFERRED to the import, which judges
+    /// it with the parent (never refused here: a refusal on this path disconnects the peer). 16 keeps today's pre-filter for every
+    /// honest set of our chains (the largest is 10, on 2800; 28001 has 5, 28099 has 3) with 60% margin, at most ~0.8 ms native or
+    /// ~38 ms managed per header. It is a cost knob, not a consensus rule.
+    /// </summary>
+    public const int SealOnlyMaxRecoveries = 16;
+
+    private static int _deferLogged;
+
     private readonly ILogger _logger;
 
     public AereQbftSealValidator(ILogManager? logManager = null)
@@ -99,6 +111,17 @@ public sealed class AereQbftSealValidator : ISealValidator
     //
     // Blocks >= 2 keep the prior seal-only behaviour (round-robin skipped - no parent
     // proposer available here), so the mid-chain and round-0 paths are unchanged.
+    //
+    // AERE D-625 (2026-11-12): this path is a PRE-FILTER, not the judge. It has no parent, so the validator list it sees is the one
+    // the header DECLARES, and a peer could list k invented validators with k valid seals of their keys and have k keys recovered per
+    // header, for every header of a forward-sync batch (the independent review of 2026-11-12, on the first form of the D-625 fix). No
+    // block enters the tree on this path alone: the forward sync (BlockDownloader) and a gossiped block (SyncServer) both run the full
+    // validation WITH the parent (ValidateParams) before import, where the count is bounded by the set after the parent. And Besu has
+    // no equivalent path (its BFT rules are attached and run with the parent; its download step runs DETACHED_ONLY). So below H_hdr a
+    // header with more than SealOnlyMaxRecoveries seals whose count is within Quorum(n)..n of its declared list is DEFERRED to the
+    // import (true, no key recovered) instead of judged here; a count outside that range is refused by QbftHeaderValidator on the
+    // count, with no recovery either. For every set of at most SealOnlyMaxRecoveries members nothing changes; this path never refuses
+    // a header it admitted before, it only admits (defers) more. From H_hdr no committed seal is recovered at all.
     public bool ValidateSeal(BlockHeader header, bool force)
     {
         try
@@ -107,6 +130,24 @@ public sealed class AereQbftSealValidator : ISealValidator
             if (header.Number == 0) return true;
 
             QbftBlockHeader qh = NethermindHeaderAdapter.ToQbft(header);
+
+            if (!Nethermind.AerePqc.Consensus.Anchor.AerePqHeaderSeal.Active(header.Number))
+            {
+                QbftExtraData x = QbftExtraData.Decode(qh.ExtraData);
+                int c = x.CommittedSeals.Count, nl = x.Validators.Count;
+                if (c > SealOnlyMaxRecoveries && c <= nl && c >= QbftHeaderValidator.Quorum(nl))
+                {
+                    if (Interlocked.Exchange(ref _deferLogged, 1) == 0)
+                    {
+                        if (_logger.IsInfo)
+                            _logger.Info($"AERE-QBFT ValidateSeal deferred block {header.Number} to the import: {c} committed seals above the seal-only cap "
+                                         + $"{SealOnlyMaxRecoveries} (declared list {nl}); the import judges it with the parent. Logged once per process [AERE-D625]");
+                    }
+                    else if (_logger.IsDebug)
+                        _logger.Debug($"AERE-QBFT ValidateSeal deferred block {header.Number}: {c} committed seals, declared list {nl} [AERE-D625]");
+                    return true;
+                }
+            }
 
             // Block 1's parent is always genesis (coinbase 0x0). Seeding parentProposer
             // with the zero address drives QbftHeaderValidator's Besu-exact missing-proposer
