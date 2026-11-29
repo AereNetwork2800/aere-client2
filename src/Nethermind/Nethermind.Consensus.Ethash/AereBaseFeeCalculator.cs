@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 AERE Network
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
@@ -12,7 +12,7 @@ namespace Nethermind.Consensus.Ethash;
 /// live chain.
 ///
 /// Besu side (canonical, it produced every block of 2800):
-///   aerenew/basefee-floor-dryrun/basefee-floor.diff patches
+///   patches/0004-aere-basefee-floor.patch of the public recipe (aere-node) patches
 ///   ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/feemarket/LondonFeeMarket.java
 ///   - lines 46-49 (patched file): the two fork parameters, read from Java system properties
 ///       aere.basefee.floor.forkBlock (default Long.MAX_VALUE = never active)

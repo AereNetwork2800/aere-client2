@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 AERE Network
 // SPDX-License-Identifier: LGPL-3.0-only
 
 namespace Nethermind.Core;

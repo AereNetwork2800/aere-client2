@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 AERE Network
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
@@ -22,7 +22,7 @@ namespace Nethermind.Ethash.Test;
 ///
 /// The other implementation is not a model, it is the live chain: every block in
 /// TestData/basefee-corpus.json was produced and sealed by the Besu fork carrying
-/// aerenew/basefee-floor-dryrun/basefee-floor.diff, so its baseFeePerGas IS Besu's
+/// patches/0004-aere-basefee-floor.patch of the public recipe (aere-node), so its baseFeePerGas IS Besu's
 /// computeBaseFee output for the recorded parent. The corpus was captured from
 /// rpc2.aere.network (a non-validator public RPC of chain 2800).
 ///
